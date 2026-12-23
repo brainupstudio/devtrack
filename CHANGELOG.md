@@ -1,3 +1,38 @@
+## DevTrack 0.1.20
+
+### Novità
+- **Menu col tasto destro:** in Oggi e nella finestra compatta il tasto destro su una sessione apre le stesse voci del suo menu ···. Sulla riga di un'attività, nella vista Per attività, offre quello che vale per tutto il gruppo: Continua ora, Mostra o nascondi le sessioni, Apri attività e Apri l'originale in Azure DevOps. Funziona anche sulle attività in Lavoro.
+- **Aprire l'originale in Azure DevOps** direttamente dal menu di una sessione, se la sua attività viene da lì.
+
+### Miglioramenti
+- **Attività aperta più leggibile, in Lavoro:** titoli più chiari, dati in due colonne, aggiornamenti e sessioni sulle stesse colonne, e una linea puntinata che accompagna l'occhio fino alla durata. Il nome dell'attività aperta è colorato, così la trovi subito.
+- **Stessa impaginazione in Rendicontazione** per il valore aperto, con tempo registrato e valore da inserire uno sotto l'altro. Se il valore raccoglie più giorni, ogni sessione mostra anche la data.
+
+### Download
+| Sistema | File |
+|---|---|
+| macOS 11 o successivo (Apple silicon e Intel) | `DevTrack-0.1.20-macOS.dmg` |
+| Windows 10/11 (x64) | `DevTrack-0.1.20-Windows-x64.zip` |
+| Linux (x64) | `DevTrack-0.1.20-Linux-x64.tar.gz` |
+
+### Aggiornare
+Dalla 0.1.3, su macOS, DevTrack si aggiorna da solo. Dalle versioni precedenti installa questa al posto di quella che hai, con il comando qui sotto o dal file scaricato: le sessioni, i progetti e le impostazioni restano dove sono.
+
+### Installare dal Terminale, senza avvisi
+Un comando scarica l'ultima versione, controlla che sia quella pubblicata e la installa; serve anche per aggiornare. Il sistema non mostra l'avviso sulle app non firmate.
+- **macOS e Linux**, nel Terminale: `curl -fsSL https://brainupstudio.github.io/devtrack.site/install.sh | sh`
+- **Windows**, in PowerShell: `irm https://brainupstudio.github.io/devtrack.site/install.ps1 | iex`
+
+### Primo avvio dal file scaricato
+Questa versione non è ancora firmata dagli editori dei sistemi operativi, quindi scaricata dal browser mostra un avviso la prima volta.
+- **macOS:** apri il DMG e trascina DevTrack in Applicazioni (sostituisci quella che c'è). Al primo avvio macOS dice che non può verificarla: premi Fine, apri Impostazioni di Sistema › Privacy e sicurezza e, in fondo, premi "Apri comunque". Serve una volta sola.
+- **Windows:** estrai lo zip e avvia `DevTrack.exe`. Se compare "Windows ha protetto il PC", scegli "Ulteriori informazioni" › "Esegui comunque".
+- **Linux:** estrai l'archivio ed esegui `./install.sh` per aggiungere DevTrack al menu delle applicazioni, oppure avvia direttamente `./devtrack`.
+
+### Limiti noti
+- L'icona nella barra dei menu e l'apertura all'avvio ci sono solo su macOS.
+- Le versioni per Windows e Linux sono versioni di anteprima: non sono ancora state provate su un PC con quei sistemi. Se trovi un problema, segnalacelo.
+
 ## DevTrack 0.1.19
 
 ### Novità
