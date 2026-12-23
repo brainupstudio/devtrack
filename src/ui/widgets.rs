@@ -1492,7 +1492,7 @@ pub fn pick_row(ui: &mut Ui, selected: bool, color: Option<Color32>, name: &str,
 }
 
 /// Keeps a text on one line of at most `max` points, ending in "…" when it is longer.
-fn one_line(job: &mut egui::text::LayoutJob, max: f32) {
+pub fn one_line(job: &mut egui::text::LayoutJob, max: f32) {
     job.wrap = egui::text::TextWrapping { max_width: max, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
 }
 
@@ -1707,6 +1707,50 @@ pub fn sort_title(ui: &mut Ui, salt: impl std::hash::Hash, at: egui::Pos2, right
     let name = tr(label);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone()));
     resp
+}
+
+/// Review pictures: open the right-click menu of the first task group once (`--page group-menu`).
+pub static SHOT_GROUP_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opens a row's menu ([`row_menu`]) at a point.
+pub fn open_row_menu(ui: &Ui, id: egui::Id, at: egui::Pos2) {
+    ui.data_mut(|d| d.insert_temp(id, at));
+    ui.memory_mut(|m| m.open_popup(id));
+}
+
+/// The menu of a row's right click, opened where the pointer is. `contents` draws the rows and
+/// returns the choice, which closes it; so do Esc and a press anywhere else. That press does
+/// nothing more: dismissing the menu never opens the row under the pointer. While it is open the
+/// row it speaks for is outlined.
+pub fn row_menu<R>(ui: &mut Ui, id: egui::Id, rect: Rect, contents: impl FnOnce(&mut Ui) -> Option<R>) -> Option<R> {
+    if ui.rect_contains_pointer(rect) {
+        if let Some(at) = ui.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.secondary_clicked())) {
+            open_row_menu(ui, id, at);
+        }
+    }
+    if !ui.memory(|m| m.is_popup_open(id)) {
+        return None;
+    }
+    let at = ui.data(|d| d.get_temp::<egui::Pos2>(id))?;
+    let ctx = ui.ctx().clone();
+    ui.painter().rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(1.0, p(ui).text2), egui::StrokeKind::Inside);
+    let screen = ctx.screen_rect();
+    // over the page, under the menu: it takes the press that dismisses
+    egui::Area::new(id.with("backdrop")).order(egui::Order::Middle).fixed_pos(screen.min).show(&ctx, |ui| {
+        ui.allocate_exact_size(screen.size(), Sense::click());
+    });
+    let menu = egui::Area::new(id.with("menu")).order(egui::Order::Foreground).fixed_pos(at).constrain_to(screen.shrink(8.0)).show(&ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_width(240.0f32.min(screen.width() - 48.0));
+            contents(ui)
+        }).inner
+    });
+    let away = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !menu.response.rect.contains(q)));
+    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if menu.inner.is_some() || away || esc {
+        ctx.memory_mut(|m| m.close_popup());
+    }
+    menu.inner
 }
 
 /// A one-line text cut with "…" to the room there is. With `tip`, that tip alone on the pointer:

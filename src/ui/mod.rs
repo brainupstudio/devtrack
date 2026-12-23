@@ -616,6 +616,13 @@ impl App {
                 self.rep.dest = self.store.db.live_profiles().get(n).map(|p| p.id.clone());
                 Page::ReportTime
             }
+            // one value for the whole week: its sessions are of several days
+            "report-detail-week" => {
+                if !self.store.is_persistent() {
+                    report_time::prepare_week_detail(self);
+                }
+                Page::ReportTime
+            }
             "report-detail" | "report-single" => {
                 if !self.store.is_persistent() {
                     report_time::prepare_detail(self);
@@ -861,6 +868,12 @@ impl App {
                 if let Some(id) = self.store.db.live_projects().first().map(|p| p.id.clone()) { self.act.show_project(id); }
                 Page::Activities
             }
+            // a task added in DevTrack, open: its planned hours are a field
+            "tasks-open-local" => {
+                let task = self.store.db.live_tasks().find(|t| t.source == SOURCE_MANUAL).cloned();
+                if let Some(t) = task { activities::open_task(self, &t); }
+                Page::Activities
+            }
             // an imported task open, with sample source data (previews never reach the network)
             "workspace-devops" => {
                 use devtrack_core::integrations::{RemoteDetail, RemoteUpdate};
@@ -939,6 +952,12 @@ impl App {
             // the compact window's day calendar (with --compact)
             "compact-calendar" => {
                 self.store.local.compact_calendar = true;
+                Page::Today
+            }
+            // the right-click menu of a task group (also with --compact)
+            "group-menu" => {
+                self.store.local.list_by_task = true;
+                widgets::SHOT_GROUP_MENU.store(true, std::sync::atomic::Ordering::Relaxed);
                 Page::Today
             }
             "by-task" | "by-task-open" => {

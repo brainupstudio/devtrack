@@ -416,16 +416,10 @@ fn history(app: &mut App, ui: &mut egui::Ui, h24: bool) {
                 ui.memory_mut(|m| m.toggle_popup(pid));
             }
             egui::popup_below_widget(ui, pid, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                ui.set_min_width(180.0);
-                if menu_row(ui, "Continue now", false, false).clicked() {
-                    *action = Some((0, e.clone()));
-                }
-                if menu_row(ui, "Edit…", false, false).clicked() {
-                    *action = Some((1, e.clone()));
+                ui.set_min_width(240.0);
+                if let Some(k) = session_menu(app, ui, e) {
+                    *action = Some((k, e.clone()));
                     *anchor = Some(more.rect);
-                }
-                if menu_row(ui, "Delete", false, false).clicked() {
-                    *action = Some((2, e.clone()));
                 }
             });
             });
@@ -474,6 +468,11 @@ fn history(app: &mut App, ui: &mut egui::Ui, h24: bool) {
             *action = Some((1, e.clone()));
             *anchor = Some(r);
         }
+        // a right click anywhere on the row: the same menu as its "···"
+        if let Some(k) = row_menu(ui, egui::Id::new(("compact-context", &e.id, *a)), below_band(ui, r), |ui| session_menu(app, ui, e)) {
+            *action = Some((k, e.clone()));
+            *anchor = Some(r);
+        }
     };
     let order = app.store.local.list_sort;
     for (date, mut list) in by_day.into_iter().rev() {
@@ -498,7 +497,19 @@ fn history(app: &mut App, ui: &mut egui::Ui, h24: bool) {
                 } else {
                     let gid = super::by_task::group_id(date, &g);
                     let open = app.today.open_groups.contains(&gid);
-                    let (toggle, resume) = group_line(app, ui, &g, open, w);
+                    let (mut toggle, mut resume, row_rect) = group_line(app, ui, &g, open, w);
+                    let lead = g.latest().clone();
+                    let area = below_band(ui, row_rect);
+                    let menu_id = egui::Id::new(("compact-group-context", &gid));
+                    if ui.ctx().cumulative_pass_nr() > 40 && super::today::original_url(&app.store.db, &lead).is_some() && SHOT_GROUP_MENU.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        open_row_menu(ui, menu_id, row_rect.left_center() + egui::vec2(60.0, 0.0));
+                    }
+                    match row_menu(ui, menu_id, area, |ui| super::today::group_menu(app, ui, &lead, open)) {
+                        Some(0) => resume = true,
+                        Some(super::today::PICK_TOGGLE) => toggle = true,
+                        Some(k) => action = Some((k, lead)),
+                        None => {}
+                    }
                     if resume {
                         action = Some((0, g.latest().clone()));
                     }
@@ -546,6 +557,18 @@ fn history(app: &mut App, ui: &mut egui::Ui, h24: bool) {
                 let review = needs_completion(&e);
                 open_edit(app, &e, Some(ui.ctx()), review);
                 app.today.edit_anchor = anchor;
+            }
+            // the task's page is in the main window
+            3 => {
+                if let Some(t) = app.store.db.task(&e.task_id).cloned() {
+                    app.exit_compact(ui.ctx(), Some(super::Page::Activities));
+                    super::activities::open_task(app, &t);
+                }
+            }
+            super::today::PICK_ORIGINAL => {
+                if let Some(u) = super::today::original_url(&app.store.db, &e) {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+                }
             }
             _ => {
                 if devtrack_core::report::locked(&app.store.db, e.start) {
@@ -631,7 +654,7 @@ fn day_band(ui: &egui::Ui, slot: egui::Rect, date: NaiveDate, total: i64) {
 /// One task's line in the compact list: its title and the day's total on it, Continue and the
 /// chevron that shows its sessions; under them, how many sessions and the project. A click on the
 /// line shows or hides the sessions. Returns (toggle, continue).
-fn group_line(app: &mut App, ui: &mut egui::Ui, g: &super::by_task::TaskGroup, open: bool, w: f32) -> (bool, bool) {
+fn group_line(app: &mut App, ui: &mut egui::Ui, g: &super::by_task::TaskGroup, open: bool, w: f32) -> (bool, bool, egui::Rect) {
     let c = p(ui);
     let e = g.latest().clone();
     let mut toggle = false;
@@ -702,7 +725,25 @@ fn group_line(app: &mut App, ui: &mut egui::Ui, g: &super::by_task::TaskGroup, o
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     toggle |= resp.clicked();
-    (toggle, resume)
+    (toggle, resume, r)
+}
+
+/// What a session can do here, in its "···" menu and on a right click alike; the rest is in the
+/// main window.
+fn session_menu(app: &App, ui: &mut egui::Ui, e: &TimeEntry) -> Option<u8> {
+    let mut pick = None;
+    if menu_row(ui, "Continue now", false, false).clicked() { pick = Some(0); }
+    if menu_row(ui, "Edit…", false, false).clicked() { pick = Some(1); }
+    if super::today::original_url(&app.store.db, e).is_some() && menu_row(ui, "Open original in Azure DevOps", false, false).clicked() { pick = Some(super::today::PICK_ORIGINAL); }
+    if menu_row(ui, "Delete", false, false).clicked() { pick = Some(2); }
+    pick
+}
+
+/// The part of a row not under the day's band that stays at the top of the list: a right click
+/// on the band is not one on the row it covers.
+fn below_band(ui: &egui::Ui, r: egui::Rect) -> egui::Rect {
+    // a little past the text on both sides: the outline drawn while the menu is open clears it
+    egui::Rect::from_min_max(egui::pos2(r.left() - 8.0, r.top().max(ui.clip_rect().top() + 32.0)), egui::pos2(r.right() + 8.0, r.bottom()))
 }
 
 /// The band of the day being read stays at the top of the list until the next day's band

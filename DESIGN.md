@@ -1032,3 +1032,21 @@ The same sortable title as Today's (`widgets::sort_title`) heads Work's lists; e
 - **Clients** and **Tags** gain a title row, as the Projects table has: Client (default, A–Z) and Projects (most first); Tag (default, A–Z) and Use (most sessions first), "Use" lined up with the counts.
 - A click picks a column in its natural direction (names A–Z, counts, time and dates largest or latest first); a second click turns it round. In a number column the arrow goes before the title, so the column keeps its right edge.
 
+### Right-click menus on rows — 23 December 2026
+
+- **One menu, two ways in.** A right click on a session opens the rows of its "···" menu, from one function per window, so the two never differ. "Open original in Azure DevOps" joins both when the task has a page there.
+- **Tasks in Work too** (the Tasks tab and a project's tasks): the row's "···" menu, from one function (`task_menu`). The detail of an open task is not part of the row.
+- **By task lines have only the right click.** Their button is the chevron that opens the group; a "···" beside it would crowd the row. Their menu holds what is true of the group (continue, show or hide its sessions, open the task, open the original), never Edit or Delete, which are about one session.
+- **`widgets::row_menu`:** opens at the pointer, kept 8 px inside the window; the row it speaks for is outlined while it is open. Esc or a press elsewhere closes it and does nothing more: that press never opens the row under it.
+
+### An open task: three levels, one set of columns — 23 December 2026
+
+The detail under a task in Work had titles smaller and fainter than the lines they introduced, updates closer together than sessions, and durations a long way from their notes.
+
+- **Three levels.** Blocks (facts, Azure DevOps, sessions) are apart by a hairline with 14 px on both sides; a block's title is 15 medium in the main text. "Last updates" is part of the Azure DevOps block: 14 medium, a step quieter. Names of facts and figures are 13, between the secondary and the main text. Lines are 13, their dates and times 12 secondary.
+- **The open task's name is amber**, the colour of a chosen tab or view, so the task just opened, or reached with "Open task", is found at a glance. The chevron says the same without colour.
+- **Facts are a table:** names in one column as wide as the longest, values in the next; values wrap under each other, never past the edge.
+- **One set of columns** (`DetailCols`) for updates and sessions: date, who or when, what. "10:30 → now" and "14:00 → 14:30", or two names of different length, no longer move what follows. Every line is 36 high.
+- **Dots** from the end of a session's note to its duration, in the border colour, on one grid for all lines. "No note" is secondary: it is an absence, not a text to read.
+- **Report Time's open value is the same** (`session_line`, `tags_fact`, `fact`, `detail_title`): amber name and no fill on the row, three blocks a hairline apart (sessions, calculation, line for a spreadsheet), tracked and value to enter as facts with the rounding said beside the value. Sessions have a date only when the value covers several days. "No code" is secondary: amber on a name now means open, and its button already warns.
+- **Little room:** under 600 px a line has two levels, date, times and duration above, the note or the change below at full width; under 420 the times go down beside the note.

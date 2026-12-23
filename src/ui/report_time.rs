@@ -4,6 +4,7 @@
 //! Copying never marks a line as entered. Destinations are created and edited in the
 //! destination dialog (`dest.rs`); a missing code opens a single-project code editor.
 
+use super::activities::{detail_rule, detail_title, fact, fact_note, session_line, tags_fact, DetailCols};
 use super::dest::{DestDraft, Step};
 use super::i18n::{plural, tr, trf};
 use super::i18n::trf_m;
@@ -306,7 +307,7 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
                 let sel = app.rep.selected_row.as_deref() == Some(l.key.as_str());
                 let rect_id = egui::Id::new(("report-line-rect", &l.key));
                 let hovered = ui.data(|d| d.get_temp::<egui::Rect>(rect_id)).is_some_and(|r| ui.rect_contains_pointer(r));
-                let fill = if sel { c.selected } else if hovered { c.hover.linear_multiply(0.6) } else { Color32::TRANSPARENT };
+                let fill = if hovered { c.hover.linear_multiply(0.6) } else { Color32::TRANSPARENT };
                 let what = describe(app, &pr, l);
                 // the fill follows the table's corners: bottom ones on the last row (unless its
                 // details follow), top ones on the first row when there is no header band
@@ -324,8 +325,10 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 if let Some(col) = what.dot { dot(ui, col, 3.5); }
+                                // the open line's name has the colour of what is chosen, as in Work;
+                                // a missing code is an absence, and its button already warns
                                 let text = if what.code { RichText::new(&what.title).font(mono_medium(14.0)) } else { RichText::new(&what.title).font(medium(14.0)) };
-                                let r = ui.add(egui::Label::new(if what.missing { text.color(c.amber) } else { text }).truncate().sense(Sense::click()));
+                                let r = ui.add(egui::Label::new(if sel { text.color(c.amber) } else if what.missing { text.color(c.text2) } else { text }).truncate().sense(Sense::click()));
                                 if r.on_hover_text(&what.title).clicked() { *select = Some(l.key.clone()); }
                             });
                             if !what.sub.is_empty() {
@@ -403,7 +406,7 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
                 if sel {
                     let detail = egui::Frame::new().fill(c.nav).corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: if last { 9 } else { 0 }, se: if last { 9 } else { 0 } }).inner_margin(egui::Margin { left: 16 + lead_w as i8, right: 16, top: 12, bottom: 16 }).show(ui, |ui| {
                         ui.set_min_width(inner_w - lead_w);
-                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         line_detail(app, ui, &pr, l, h24, &mut open_entry, &mut copy_line);
                     });
                     app.geometry.rows.push((format!("report detail · {}", l.key), detail.response.rect));
@@ -597,16 +600,24 @@ fn dest_menu(ui: &mut egui::Ui, pr: &TimesheetProfile, lines: &[SheetLine], out:
 fn line_detail(app: &mut App, ui: &mut egui::Ui, pr: &TimesheetProfile, l: &SheetLine, h24: bool, open_entry: &mut Option<TimeEntry>, copy_line: &mut Option<String>) {
     let c = p(ui);
     let w = ui.available_width();
-    ui.label(RichText::new(plural(l.sessions.len() as i64, "{} session in this value", "{} sessions in this value")).font(medium(14.0)));
+    let name_w = ["Tags", "Tracked", "To enter"].iter().map(|n| ui.painter().layout_no_wrap(tr(n), sans(13.0), c.text).size().x).fold(0.0, f32::max) + 24.0;
+    // Three blocks as in an open task in Work, a hairline apart: the sessions, how the value
+    // comes out of them, the line for a spreadsheet.
+    detail_title(ui, &plural(l.sessions.len() as i64, "{} session in this value", "{} sessions in this value"));
     let several = line_projects(app, l).len() > 1;
     let entries: Vec<TimeEntry> = l.sessions.iter().filter_map(|s| app.store.db.entries.get(&s.entry_id).cloned()).collect();
     let counts = super::activities::tag_counts(&app.store.db, &entries);
+    let range = |s: &devtrack_core::report::SessionPiece| range_job(&clock_text(s.start, h24), &if s.running { tr("now") } else { clock_text(s.end, h24) }, 12.0, c.text2);
+    let when = l.sessions.iter().map(|s| ui.painter().layout_job(range(s)).size().x).fold(0.0, f32::max);
+    // a value made of several days says which day each session is of
+    let dated = l.sessions.iter().map(|s| local_date(s.start)).collect::<BTreeSet<_>>().len() > 1;
+    let mut cols = if dated { DetailCols::new(ui, w, when, 0.0) } else { DetailCols::undated(ui, w, when) };
+    let name_w = cols.with_names(name_w);
     if !counts.is_empty() {
-        super::activities::tag_count_row(ui, &counts, entries.len());
+        tags_fact(ui, name_w, &counts, entries.len());
     }
     for s in &l.sessions {
         let entry = app.store.db.entries.get(&s.entry_id).cloned();
-        let interval = format!("{} → {}", clock_text(s.start, h24), if s.running { tr("now") } else { clock_text(s.end, h24) });
         let mut title = match &entry {
             Some(e) => super::session_title(&app.store.db, e),
             None if !s.description.trim().is_empty() => s.description.clone(),
@@ -618,74 +629,49 @@ fn line_detail(app: &mut App, ui: &mut egui::Ui, pr: &TimesheetProfile, l: &Shee
                 title = if cl.is_empty() { format!("{} · {}", title, pr.name) } else { format!("{} · {} · {}", title, pr.name, cl) };
             }
         }
-        // one line while there is room; in a narrow window the title gets its own line
-        let r = if w >= 420.0 {
-            row(ui, 24.0, |ui| {
-                ui.spacing_mut().item_spacing.x = ROW_GAP;
-                ui.label(mixed_job(&interval, 12.0, c.text2, sans(12.0), mono_font(12.0)));
-                ui.scope(|ui| {
-                    ui.set_max_width((w - 300.0).max(120.0));
-                    // egui shows the whole title on hover only when it is cut; the tags that set
-                    // this session apart follow it
-                    let job = match &entry {
-                        Some(e) => super::activities::note_with_own_tags(ui, &app.store.db, &title, e, &counts, entries.len()),
-                        None => RichText::new(&title).size(13.0).into(),
-                    };
-                    ui.add(egui::Label::new(job).truncate());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let edit = link_btn(ui, "Edit");
-                    ui.label(mono(clock(s.secs), 13.0));
-                    edit
-                }).inner
-            })
-        } else {
-            ui.scope(|ui| {
-                ui.set_max_width(w);
-                // egui shows the whole title on hover only when it is cut
-                ui.add(egui::Label::new(RichText::new(&title).size(13.0)).truncate());
-            });
-            row(ui, 24.0, |ui| {
-                ui.spacing_mut().item_spacing.x = ROW_GAP;
-                ui.label(mixed_job(&interval, 12.0, c.text2, sans(12.0), mono_font(12.0)));
-                ui.label(mono(clock(s.secs), 13.0));
-                link_btn(ui, "Edit")
-            })
+        // the tags that set this session apart follow its title
+        let job = match &entry {
+            Some(e) => super::activities::note_with_own_tags(ui, &app.store.db, &title, e, &counts, entries.len()),
+            None => RichText::new(&title).size(13.0).into(),
         };
-        app.geometry.rows.push((format!("report source session · {}", s.entry_id), r.rect));
-        if r.clicked() {
+        let edit = session_line(ui, ("report-session", &s.entry_id), cols, dated.then_some(s.start), range(s), job, &title, &clock(s.secs), |_| {});
+        app.geometry.rows.push((format!("report source session · {}", s.entry_id), edit.rect));
+        if edit.clicked() {
             *open_entry = entry;
         }
     }
-    // Three blocks, each with its own heading, the same gap between them and the same left edge:
-    // the sessions above, how the value comes out of them, the line for a spreadsheet.
-    ui.add_space(20.0);
-    ui.label(RichText::new(tr("Calculation")).font(medium(14.0)));
-    ui.add_space(4.0);
-    // the result first, then only the differences that exist, each in words
-    mixed(ui, &trf("{} recorded → {} to enter", &[&clock(l.actual), &l.value]), 13.0, None);
+
+    detail_rule(ui);
+    detail_title(ui, "Calculation");
+    // what was tracked, what it becomes, and beside it only the differences that exist, in words
+    fact(ui, "Tracked", name_w, 32.0, |ui| { ui.label(mono(clock(l.actual), 13.0)); });
     let ex = explain_value(pr, l.actual, l.reported);
+    let mut why: Vec<String> = Vec::new();
     if ex.rule_diff != 0 {
         let dir = tr(pr.round_dir.label()).to_lowercase();
-        mixed(ui, &trf("Company rounding {} to {} min: {}", &[&dir, &pr.round_step_min, &signed_exact(ex.rule_diff)]), 13.0, Some(c.text2));
+        why.push(trf("Company rounding {} to {} min: {}", &[&dir, &pr.round_step_min, &signed_exact(ex.rule_diff)]));
     }
     if ex.precision_diff != 0 {
-        let why = match pr.format {
+        let cause = match pr.format {
             ReportFormat::HoursMinutes => tr("Hours:minutes cannot show seconds"),
             ReportFormat::Minutes => tr("Minutes cannot show seconds"),
             ReportFormat::DecimalHours => trf("Decimal hours keep {} decimal places", &[&pr.decimal_places]),
         };
-        mixed(ui, &format!("{} ({})", why, signed_exact(ex.precision_diff)), 13.0, Some(c.text2));
+        why.push(format!("{} ({})", cause, signed_exact(ex.precision_diff)));
     }
-    if ex.rule_diff == 0 && ex.precision_diff == 0 {
-        meta(ui, "No difference: the value is the recorded time.");
+    if why.is_empty() {
+        why.push(tr("No difference: the value is the recorded time."));
     }
+    fact(ui, "To enter", name_w, 32.0, |ui| {
+        ui.spacing_mut().item_spacing.x = GROUP_GAP;
+        ui.label(mono_m(&l.value, 14.0));
+        fact_note(ui, &why.join(" · "));
+    });
 
-    ui.add_space(20.0);
-    ui.label(RichText::new(tr("Line for a spreadsheet")).font(medium(14.0)));
-    ui.add_space(4.0);
+    detail_rule(ui);
+    detail_title(ui, "Line for a spreadsheet");
     ui.add(egui::Label::new(RichText::new(tr("Paste it into Excel, Numbers or Google Sheets: each part lands in its own column. Its layout is set in the destination's settings.")).size(13.0).color(c.text2)).wrap());
-    ui.add_space(8.0);
+    ui.add_space(14.0);
     // the preview and its button on one row, the button where the eye ends; stacked when narrow
     let btn_w = 132.0;
     let side = w >= 420.0;
@@ -796,6 +782,18 @@ pub fn prepare_detail(app: &mut App) {
     }
 }
 
+/// For screenshots of sample data: the first destination takes one value per week and code, and
+/// the value with the most sessions is open.
+pub fn prepare_week_detail(app: &mut App) {
+    prepare_detail(app);
+    app.rep.period = Period::containing(PeriodKind::Week, app.rep.period.start, app.store.db.settings.week_starts_monday);
+    if let Some(mut pr) = app.store.db.live_profiles().first().cloned().cloned() {
+        pr.grouping = Grouping::WeekCode;
+        app.store.db.profiles.insert(pr.id.clone(), pr.clone());
+        app.rep.selected_row = timesheet(&app.store.db, &pr, &app.rep.period, now_secs()).iter().max_by_key(|l| l.sessions.len()).map(|l| l.key.clone());
+    }
+}
+
 #[cfg(test)]
 mod layout_tests {
     use super::*;
@@ -827,6 +825,29 @@ mod layout_tests {
                 }
                 assert!(app.geometry.rows.iter().any(|(n, _)| n.starts_with("report detail")), "{width} {dest}: the selected line shows its sessions");
                 assert!(app.geometry.rows.iter().any(|(n, _)| n.starts_with("report source session")));
+            }
+        }
+    }
+
+    /// A value for a whole week lists sessions of several days, dated, inside the window.
+    #[test]
+    fn a_week_value_lists_its_sessions_inside_the_window() {
+        for width in [344.0, 760.0, 1160.0] {
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            let mut app = App::new(Store::in_memory(build_state(now_secs(), DemoState::Varied, false)), None);
+            app.show_last_working_day();
+            prepare_week_detail(&mut app);
+            for _ in 0..2 {
+                app.geometry.rows.clear();
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 4000.0))), ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| page(&mut app, ui));
+                });
+            }
+            let edits: Vec<_> = app.geometry.rows.iter().filter(|(n, _)| n.starts_with("report source session")).collect();
+            assert!(!edits.is_empty(), "{width}: the open value shows its sessions");
+            for (name, rect) in app.geometry.rows.iter().filter(|(n, _)| n.starts_with("report")) {
+                assert!(rect.left() >= -0.5 && rect.right() <= width + 1.0, "{width}: {name} {rect:?}");
             }
         }
     }

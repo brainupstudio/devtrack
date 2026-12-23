@@ -1677,7 +1677,7 @@ fn ledger(app: &mut App, ui: &mut egui::Ui, entries: &[TimeEntry], period: &Peri
         let ticked = app.today.selected.contains(&e.id);
         let over_row = ui.ctx().read_response(egui::Id::new(("row", &e.id, *a))).is_some_and(|x| x.hovered());
         let show_box = selecting || over_row || ticked;
-        let mut menu_tick = false;
+        let mut menu_pick: Option<u8> = None;
         let row = ui.horizontal(|ui| {
             ui.set_min_height(64.0);
             ui.add_space(if nested { 14.0 + NEST_INDENT } else { 14.0 });
@@ -1843,35 +1843,8 @@ fn ledger(app: &mut App, ui: &mut egui::Ui, entries: &[TimeEntry], period: &Peri
                 ui.memory_mut(|m| m.toggle_popup(pid));
             }
             egui::popup_below_widget(ui, pid, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                ui.set_min_width(180.0);
-                if menu_row(ui, "Continue now", false, false).clicked() {
-                    *action = Some((0, e.clone()));
-                }
-                if menu_row(ui, "Edit…", false, false).clicked() {
-                    *action = Some((1, e.clone()));
-                }
-                // the way into ticking several, also from the keyboard (Space ticks the row)
-                if menu_row(ui, if ticked { "Deselect" } else { "Select" }, false, false).on_hover_text(tr("Tick it, to tag several sessions at once (Space on the row)")).clicked() {
-                    menu_tick = true;
-                }
-                // the task's own page: source data (Azure DevOps) and every session on it
-                if app.store.db.task(&e.task_id).is_some() && menu_row(ui, "Open task", false, false).clicked() {
-                    *action = Some((3, e.clone()));
-                }
-                if menu_row(ui, "Duplicate", false, false).on_hover_text(tr("A copy with the same times, opened for editing")).clicked() {
-                    *action = Some((4, e.clone()));
-                }
-                if e.duration(now) >= 120 && menu_row(ui, "Split in two", false, false).on_hover_text(tr("Two sessions meeting at the midpoint; adjust the time afterwards")).clicked() {
-                    *action = Some((5, e.clone()));
-                }
-                let fav = favorite_of(e);
-                let is_fav = app.store.local.favorites.contains(&fav);
-                if menu_row(ui, if is_fav { "Remove from favorites" } else { "Add to favorites" }, false, false).clicked() {
-                    *action = Some((6, e.clone()));
-                }
-                if menu_row(ui, "Delete", false, false).clicked() {
-                    *action = Some((2, e.clone()));
-                }
+                ui.set_min_width(240.0);
+                menu_pick = session_menu(app, ui, e, now, ticked);
             });
         });
         // the branch to the group: down from the group's dot, then across to this session; the
@@ -1900,6 +1873,13 @@ fn ledger(app: &mut App, ui: &mut egui::Ui, entries: &[TimeEntry], period: &Peri
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, super::session_title(&app.store.db, e)));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // a right click anywhere on the row: the same menu as its "···"
+        let menu_id = egui::Id::new(("row-context", &e.id, *a));
+        menu_pick = menu_pick.or(row_menu(ui, menu_id, row.response.rect.with_max_x(ui.max_rect().right()), |ui| session_menu(app, ui, e, now, ticked)));
+        let menu_tick = menu_pick == Some(PICK_TICK);
+        if let Some(k) = menu_pick.filter(|k| *k != PICK_TICK) {
+            *action = Some((k, e.clone()));
         }
         // a click on a #tag filters by it; anywhere else on the row opens the editor
         // while picking, the whole row ticks; the box, ⌘/Ctrl-click, Space on the focused row and
@@ -1958,7 +1938,17 @@ fn ledger(app: &mut App, ui: &mut egui::Ui, entries: &[TimeEntry], period: &Peri
                 let gid = super::by_task::group_id(date, &g);
                 let open = app.today.open_groups.contains(&gid);
                 let lead = g.latest().clone();
-                let (toggle, resume, conv_copy) = group_row(app, ui, &g, open, &profiles, GroupCols { main_w, time_w, dur_w, has_conv, play_btn });
+                let (mut toggle, mut resume, conv_copy, row_rect) = group_row(app, ui, &g, open, &profiles, GroupCols { main_w, time_w, dur_w, has_conv, play_btn });
+                let menu_id = egui::Id::new(("group-context", &gid));
+                if ui.ctx().cumulative_pass_nr() > 40 && original_url(&app.store.db, &lead).is_some() && SHOT_GROUP_MENU.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    open_row_menu(ui, menu_id, row_rect.left_center() + egui::vec2(260.0, 0.0));
+                }
+                match row_menu(ui, menu_id, row_rect.with_max_x(ui.max_rect().right()), |ui| group_menu(app, ui, &lead, open)) {
+                    Some(0) => resume = true,
+                    Some(PICK_TOGGLE) => toggle = true,
+                    Some(k) => action = Some((k, lead.clone())),
+                    None => {}
+                }
                 if let Some(v) = conv_copy {
                     copied = Some(v);
                 }
@@ -2007,6 +1997,11 @@ fn ledger(app: &mut App, ui: &mut egui::Ui, entries: &[TimeEntry], period: &Peri
             3 => {
                 if let Some(t) = app.store.db.task(&e.task_id).cloned() {
                     super::activities::open_task(app, &t);
+                }
+            }
+            PICK_ORIGINAL => {
+                if let Some(u) = original_url(&app.store.db, &e) {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(u));
                 }
             }
             4 => {
@@ -2107,6 +2102,45 @@ pub(super) fn sort_groups(db: &Db, groups: &mut [super::by_task::TaskGroup], ord
     });
 }
 
+/// What the row menus answer, beside the numbers the session actions already have.
+const PICK_TICK: u8 = 7;
+pub(super) const PICK_ORIGINAL: u8 = 8;
+pub(super) const PICK_TOGGLE: u8 = 9;
+
+/// The web page of a session's work item, when its task came from Azure DevOps.
+pub(super) fn original_url(db: &Db, e: &TimeEntry) -> Option<String> {
+    db.task(&e.task_id).and_then(|t| t.url.clone()).filter(|u| !u.is_empty())
+}
+
+/// Everything a session can do, in its "···" menu and on a right click alike.
+fn session_menu(app: &App, ui: &mut egui::Ui, e: &TimeEntry, now: i64, ticked: bool) -> Option<u8> {
+    let mut pick = None;
+    if menu_row(ui, "Continue now", false, false).clicked() { pick = Some(0); }
+    if menu_row(ui, "Edit…", false, false).clicked() { pick = Some(1); }
+    // the way into ticking several, also from the keyboard (Space ticks the row)
+    if menu_row(ui, if ticked { "Deselect" } else { "Select" }, false, false).on_hover_text(tr("Tick it, to tag several sessions at once (Space on the row)")).clicked() { pick = Some(PICK_TICK); }
+    // the task's own page: source data (Azure DevOps) and every session on it
+    if app.store.db.task(&e.task_id).is_some() && menu_row(ui, "Open task", false, false).clicked() { pick = Some(3); }
+    if original_url(&app.store.db, e).is_some() && menu_row(ui, "Open original in Azure DevOps", false, false).clicked() { pick = Some(PICK_ORIGINAL); }
+    if menu_row(ui, "Duplicate", false, false).on_hover_text(tr("A copy with the same times, opened for editing")).clicked() { pick = Some(4); }
+    if e.duration(now) >= 120 && menu_row(ui, "Split in two", false, false).on_hover_text(tr("Two sessions meeting at the midpoint; adjust the time afterwards")).clicked() { pick = Some(5); }
+    let is_fav = app.store.local.favorites.contains(&favorite_of(e));
+    if menu_row(ui, if is_fav { "Remove from favorites" } else { "Add to favorites" }, false, false).clicked() { pick = Some(6); }
+    if menu_row(ui, "Delete", false, false).clicked() { pick = Some(2); }
+    pick
+}
+
+/// A task group's right click, in Today and the compact window: what holds for the group, not
+/// for one of its sessions. `e` is its latest session, `open` whether its sessions show.
+pub(super) fn group_menu(app: &App, ui: &mut egui::Ui, e: &TimeEntry, open: bool) -> Option<u8> {
+    let mut pick = None;
+    if menu_row(ui, "Continue now", false, false).clicked() { pick = Some(0); }
+    if menu_row(ui, if open { "Hide the sessions" } else { "Show the sessions" }, false, false).clicked() { pick = Some(PICK_TOGGLE); }
+    if app.store.db.task(&e.task_id).is_some() && menu_row(ui, "Open task", false, false).clicked() { pick = Some(3); }
+    if original_url(&app.store.db, e).is_some() && menu_row(ui, "Open original in Azure DevOps", false, false).clicked() { pick = Some(PICK_ORIGINAL); }
+    pick
+}
+
 /// The tags on a group's sessions with how many carry each, most used first.
 pub(super) fn group_tag_counts(db: &Db, g: &super::by_task::TaskGroup) -> Vec<(String, usize)> {
     let mut es: Vec<TimeEntry> = vec![];
@@ -2122,7 +2156,7 @@ fn group_shared_tags(db: &Db, g: &super::by_task::TaskGroup) -> Vec<String> {
     group_tag_counts(db, g).into_iter().filter(|(_, k)| *k == n).map(|(t, _)| t).collect()
 }
 
-fn group_row(app: &mut App, ui: &mut egui::Ui, g: &super::by_task::TaskGroup, open: bool, profiles: &[TimesheetProfile], cols: GroupCols) -> (bool, bool, Option<String>) {
+fn group_row(app: &mut App, ui: &mut egui::Ui, g: &super::by_task::TaskGroup, open: bool, profiles: &[TimesheetProfile], cols: GroupCols) -> (bool, bool, Option<String>, egui::Rect) {
     let c = p(ui);
     let e = g.latest().clone();
     let mut toggle = false;
@@ -2233,7 +2267,7 @@ fn group_row(app: &mut App, ui: &mut egui::Ui, g: &super::by_task::TaskGroup, op
     } else {
         divider(ui);
     }
-    (toggle, resume, copied)
+    (toggle, resume, copied, row.response.rect)
 }
 
 /// A divider under a row of an open group: it starts at the nested sessions' edge, so the group
@@ -3629,6 +3663,54 @@ mod session_panel_tests {
         assert!(app.store.local.list_sort.ascending, "a second click turns it round");
         click_title(&mut app, "Activity / project");
         assert_eq!(app.store.local.list_sort, ListSort { by: SortBy::Task, ascending: true }, "A to Z first");
+    }
+
+    /// A right click on a task group opens its menu there; a press elsewhere only closes it (no
+    /// editor opens under it), Esc closes it too, and "Show the sessions" opens the group. The
+    /// Azure DevOps page is offered for tasks that came from there.
+    #[test]
+    fn a_right_click_on_a_group_opens_its_menu_and_dismissing_it_does_nothing_else() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut app = App::new(Store::in_memory(build_state(now_secs(), DemoState::Varied, false)), None);
+        app.store.local.list_by_task = true;
+        let day = local_date(app.store.db.live_entries().filter(|e| e.description == "Riunione giornaliera" && local_date(e.start) < today()).map(|e| e.start).max().unwrap());
+        let period = Period::containing(PeriodKind::Day, day, app.store.db.settings.week_starts_monday);
+        let shown: Vec<TimeEntry> = entries_in(&app.store.db, &period, now_secs()).into_iter().filter(|e| !e.is_running()).cloned().collect();
+        let pieces: Vec<(TimeEntry, i64, i64)> = shown.iter().flat_map(|e| day_pieces(e, now_secs()).into_iter().filter(|p| p.0 == day).map(move |p| (e.clone(), p.1, p.2))).collect();
+        let groups = crate::ui::by_task::group(&pieces);
+        let g = groups.iter().find(|g| g.pieces.len() > 1 && original_url(&app.store.db, g.latest()).is_some()).expect("a group from Azure DevOps");
+        let single = groups.iter().find(|g| g.pieces.len() == 1).unwrap();
+        let gid = crate::ui::by_task::group_id(day, g);
+        let menu = egui::Id::new(("group-context", &gid));
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 1800.0))), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| ledger(app, ui, &shown, &period));
+            });
+        };
+        let mut click = |app: &mut App, pos: egui::Pos2, button: egui::PointerButton| {
+            let ev = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            frame(app, vec![ev(true)]);
+            frame(app, vec![ev(false)]);
+            frame(app, vec![]);
+        };
+        let open = |ctx: &egui::Context| ctx.memory(|m| m.is_popup_open(menu));
+        click(&mut app, egui::pos2(5.0, 5.0), egui::PointerButton::Primary);
+        let row = ctx.read_response(egui::Id::new(("group-row", &g.key, g.first))).expect("the group's row").rect;
+        let other = ctx.read_response(egui::Id::new(("row", &single.pieces[0].0.id, single.pieces[0].1))).expect("a session's row").rect;
+        click(&mut app, row.center(), egui::PointerButton::Secondary);
+        assert!(open(&ctx), "a right click opens the menu");
+        assert!(!app.today.open_groups.contains(&gid), "and does not open the group");
+        // well clear of the menu: the row's left end
+        click(&mut app, other.left_center() + egui::vec2(60.0, 0.0), egui::PointerButton::Primary);
+        assert!(!open(&ctx) && app.today.edit.is_none(), "a press elsewhere closes the menu and nothing more");
+        click(&mut app, row.center(), egui::PointerButton::Secondary);
+        // four rows: Continue, Show the sessions, Open task, Open original
+        let r = ctx.memory(|m| m.area_rect(menu.with("menu"))).expect("the menu is drawn");
+        click(&mut app, egui::pos2(r.center().x, r.top() + r.height() * 0.375), egui::PointerButton::Primary);
+        assert!(app.today.open_groups.contains(&gid), "Show the sessions opens the group");
+        assert!(!open(&ctx));
     }
 
     /// In the calendar, dragging a block's upper edge moves its start and keeps its end; its

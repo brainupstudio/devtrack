@@ -2072,6 +2072,32 @@ const PROJECT_SORT: (&str, (u8, bool)) = ("projects", (0, true));
 /// tracked time; the latest session first unless chosen otherwise on the titles.
 const TASK_SORT: (&str, (u8, bool)) = ("tasks", (1, false));
 
+/// What a task's menu answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TaskPick {
+    Project,
+    Original,
+    Rename,
+    Move,
+    Done,
+    Remove,
+}
+
+/// Everything a task can do beside Start, in its "···" menu and on a right click alike.
+/// `project`: also the way to its project, where the list spans more than one.
+fn task_menu(ui: &mut egui::Ui, t: &Task, project: bool) -> Option<TaskPick> {
+    let mut pick = None;
+    if project && menu_row(ui, "Open project", false, false).clicked() { pick = Some(TaskPick::Project); }
+    if t.url.is_some() && menu_row(ui, "Open original in Azure DevOps", false, false).clicked() { pick = Some(TaskPick::Original); }
+    // a task added in DevTrack is named here; an imported one takes its title from the source,
+    // which would overwrite a new name at the next refresh
+    if t.source == SOURCE_MANUAL && menu_row(ui, "Rename…", false, false).clicked() { pick = Some(TaskPick::Rename); }
+    if menu_row(ui, "Move task…", false, false).clicked() { pick = Some(TaskPick::Move); }
+    if t.source == SOURCE_MANUAL && menu_row(ui, if t.done { "Mark as open" } else { "Mark as done" }, false, false).clicked() { pick = Some(TaskPick::Done); }
+    if menu_row(ui, "Remove from DevTrack", false, false).on_hover_text(tr("Nothing changes in the source; recorded time stays")).clicked() { pick = Some(TaskPick::Remove); }
+    pick
+}
+
 fn task_rows(app: &mut App, ui: &mut egui::Ui, tasks: &[Task], all: bool) {
     let now = now_secs();
     let c = p(ui);
@@ -2146,6 +2172,7 @@ fn task_rows(app: &mut App, ui: &mut egui::Ui, tasks: &[Task], all: bool) {
         sessions.sort_by_key(|e| std::cmp::Reverse(e.start));
         let tag_counts = tag_counts(&app.store.db, &sessions);
         let open = open_id.as_deref() == Some(t.id.as_str());
+        let mut pick: Option<TaskPick> = None;
         let row_resp = ui.horizontal_wrapped(|ui| {
             ui.set_min_height(56.0);
             ui.spacing_mut().item_spacing.x = ROW_GAP;
@@ -2171,9 +2198,11 @@ fn task_rows(app: &mut App, ui: &mut egui::Ui, tasks: &[Task], all: bool) {
                             None => { ui.painter().circle_stroke(r.center(), 3.5, Stroke::new(1.0, c.text2)); }
                         }
                     }
+                    // the open task's name has the colour of what is chosen, as the tabs do: opened
+                    // here or reached from elsewhere, it is found at a glance
                     let mut name = t.title.clone();
                     if let (Some(id), true) = (&t.external_id, all && t.source == SOURCE_AZURE) { name = format!("#{} {}", id, name); }
-                    ui.add(egui::Label::new(RichText::new(name).font(medium(14.0)).color(if t.done { c.text2 } else { c.text })).truncate().sense(Sense::click())).on_hover_text(if t.description.is_empty() { t.title.clone() } else { format!("{}\n\n{}", t.title, t.description) })
+                    ui.add(egui::Label::new(RichText::new(name).font(medium(14.0)).color(if open { c.amber } else if t.done { c.text2 } else { c.text })).truncate().sense(Sense::click())).on_hover_text(if t.description.is_empty() { t.title.clone() } else { format!("{}\n\n{}", t.title, t.description) })
                 }).inner;
                 if title.clicked() { toggle = Some(t.id.clone()); }
                 let mut sub = vec![];
@@ -2251,35 +2280,28 @@ fn task_rows(app: &mut App, ui: &mut egui::Ui, tasks: &[Task], all: bool) {
             }
             egui::popup_below_widget(ui, pid, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                 ui.set_min_width(240.0);
-                if let (true, Some(pr)) = (all, &project) {
-                    if menu_row(ui, "Open project", false, false).clicked() {
-                        to_project = Some(pr.id.clone());
-                    }
-                }
-                if let Some(u) = &t.url {
-                    if menu_row(ui, "Open original in Azure DevOps", false, false).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(u));
-                    }
-                }
-                // a task added in DevTrack is named here; an imported one takes its title from the
-                // source, which would overwrite a new name at the next refresh
-                if t.source == SOURCE_MANUAL && menu_row(ui, "Rename…", false, false).clicked() {
-                    rename_task = Some(t.clone());
-                }
-                if menu_row(ui, "Move task…", false, false).clicked() {
-                    move_task = Some(t.clone());
-                }
-                if t.source == SOURCE_MANUAL && menu_row(ui, if t.done { "Mark as open" } else { "Mark as done" }, false, false).clicked() {
-                    let mut x = t.clone();
-                    x.done = !x.done;
-                    x.status = if x.done { "Done".into() } else { "Open".into() };
-                    save.push(x);
-                }
-                if menu_row(ui, "Remove from DevTrack", false, false).on_hover_text(tr("Nothing changes in the source; recorded time stays")).clicked() {
-                    delete = Some(t.id.clone());
-                }
+                pick = task_menu(ui, t, all && project.is_some());
             });
         }).response;
+        // a right click anywhere on the row: the same menu as its "···"
+        let menu_id = egui::Id::new(("task-context", &t.id, all));
+        pick = pick.or(row_menu(ui, menu_id, row_resp.rect.with_max_x(ui.max_rect().right()), |ui| task_menu(ui, t, all && project.is_some())));
+        match pick {
+            Some(TaskPick::Project) => to_project = project.as_ref().map(|pr| pr.id.clone()),
+            Some(TaskPick::Original) => {
+                if let Some(u) = &t.url { ui.ctx().open_url(egui::OpenUrl::new_tab(u)); }
+            }
+            Some(TaskPick::Rename) => rename_task = Some(t.clone()),
+            Some(TaskPick::Move) => move_task = Some(t.clone()),
+            Some(TaskPick::Done) => {
+                let mut x = t.clone();
+                x.done = !x.done;
+                x.status = if x.done { "Done".into() } else { "Open".into() };
+                save.push(x);
+            }
+            Some(TaskPick::Remove) => delete = Some(t.id.clone()),
+            None => {}
+        }
         app.geometry.rows.push((format!("task row · {}", t.id), row_resp.rect));
         if all && open && app.act.reveal {
             app.act.reveal = false;
@@ -2287,38 +2309,39 @@ fn task_rows(app: &mut App, ui: &mut egui::Ui, tasks: &[Task], all: bool) {
         }
         if open {
             // the task's sessions: date · time · what · duration · Edit (the same dialog as Today)
-            egui::Frame::new().fill(c.nav).corner_radius(RADIUS).inner_margin(egui::Margin { left: (CTRL_H + ROW_GAP) as i8, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
+            egui::Frame::new().fill(c.nav).corner_radius(RADIUS).inner_margin(egui::Margin { left: (CTRL_H + ROW_GAP) as i8, right: 12, top: 12, bottom: 12 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let inner = ui.available_width();
+                // first the facts: names in one column, values in the next
+                let mut names = vec!["Planned hours"];
+                if all { names.push("Project"); }
+                if all && client.is_some() { names.push("Client"); }
+                if !tag_counts.is_empty() { names.push("Tags"); }
+                let name_w = names.iter().map(|n| text_w(ui, &tr(n), &sans(13.0))).fold(0.0, f32::max) + 24.0;
                 // on the Tasks tab: where the task belongs, each a way into it
                 if all {
-                    row(ui, CTRL_H, |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        label(ui, "Project");
-                        match &project {
-                            Some(pr) => {
-                                let r = link_btn(ui, &truncate(&pr.name, 40)).on_hover_text(tr("Open the project"));
-                                app.geometry.rows.push((format!("task project · {}", t.id), r.rect));
-                                if r.clicked() { to_project = Some(pr.id.clone()); }
-                            }
-                            None => { meta(ui, "No project"); }
+                    fact(ui, "Project", name_w, 32.0, |ui| match &project {
+                        Some(pr) => {
+                            let r = link_btn(ui, &truncate(&pr.name, 40)).on_hover_text(tr("Open the project"));
+                            app.geometry.rows.push((format!("task project · {}", t.id), r.rect));
+                            if r.clicked() { to_project = Some(pr.id.clone()); }
                         }
-                        if let Some(cl) = &client {
-                            ui.add_space(GROUP_GAP);
-                            label(ui, "Client");
+                        None => { meta(ui, "No project"); }
+                    });
+                    if let Some(cl) = &client {
+                        fact(ui, "Client", name_w, 32.0, |ui| {
                             if link_btn(ui, &truncate(&cl.name, 40)).on_hover_text(tr("Open the client")).clicked() {
                                 to_client = Some(cl.id.clone());
                             }
-                        }
-                    });
+                        });
+                    }
                 }
                 // the task's planned hours and where the tracked time stands: typed for a local
                 // task, read from Azure DevOps (Original Estimate) for an imported one
                 let from_source = t.source != SOURCE_MANUAL;
-                row(ui, CTRL_H, |ui| {
+                fact(ui, "Planned hours", name_w, if from_source { 32.0 } else { 40.0 }, |ui| {
                     ui.spacing_mut().item_spacing.x = GROUP_GAP;
-                    label(ui, "Planned hours");
                     if from_source {
                         match t.planned_secs() {
                             Some(est) => {
@@ -2329,7 +2352,7 @@ fn task_rows(app: &mut App, ui: &mut egui::Ui, tasks: &[Task], all: bool) {
                                     meta(ui, "from Azure DevOps");
                                 });
                             }
-                            None => { meta(ui, "No estimate in Azure DevOps"); }
+                            None => fact_note(ui, "No estimate in Azure DevOps"),
                         }
                     } else if let Some(v) = estimate_field(ui, &t.id, t.estimate_secs, 110.0) {
                         let mut x = t.clone();
@@ -2340,62 +2363,59 @@ fn task_rows(app: &mut App, ui: &mut egui::Ui, tasks: &[Task], all: bool) {
                         Some(est) => {
                             let done = app.store.db.task_total(&t.id, now);
                             let col = app.store.db.project(&t.project_id).map(|p| hex(&p.color)).unwrap_or(c.text2);
-                            ui.vertical(|ui| { ui.add_space(CTRL_H / 2.0 - 2.0); estimate_bar(ui, 120.0, done, est, col); });
+                            estimate_bar(ui, 120.0, done, est, col);
                             estimate_status(ui, done, est);
                         }
                         None if from_source => {}
-                        None => { meta(ui, "How long you expect to spend on it. You get a notice once it is passed."); }
+                        None => fact_note(ui, "How long you expect to spend on it. You get a notice once it is passed."),
                     }
                 });
                 // every tag on the task's sessions, with how many sessions carry it
                 if !tag_counts.is_empty() {
-                    tag_count_row(ui, &tag_counts, sessions.len());
-                }
-                ui.add_space(4.0);
-                if sessions.is_empty() && t.source != SOURCE_AZURE {
-                    meta(ui, "No sessions on this task yet.");
-                }
-                if t.source == SOURCE_AZURE && t.external_id.is_some() {
-                    if source_detail(app, ui, t, app.store.db.task_total(&t.id, now)) {
-                        reload = Some(t.clone());
-                    }
-                    if !sessions.is_empty() {
-                        ui.add_space(8.0);
-                        label(ui, "Sessions in DevTrack");
-                    }
+                    tags_fact(ui, name_w, &tag_counts, sessions.len());
                 }
                 let every = app.act.all_sessions.as_deref() == Some(t.id.as_str());
                 let shown = if every { sessions.len() } else { sessions.len().min(SESSIONS_SHOWN) };
+                let range = |e: &TimeEntry| range_job(&clock_text(e.start, h24), &e.stop.map(|s| clock_text(s, h24)).unwrap_or(tr("now")), 12.0, c.text2);
+                // one set of columns for the source's updates and the sessions: date, then who or
+                // when, then what
+                let azure = t.source == SOURCE_AZURE && t.external_id.is_some();
+                let cols = {
+                    let when = sessions.iter().take(shown).map(|e| ui.painter().layout_job(range(e)).size().x).fold(0.0, f32::max);
+                    let who = match app.act.remote.as_ref() {
+                        Some((id, RemoteState::Loaded(d))) if azure && id == &t.id => d.updates.iter().map(|u| text_w(ui, &u.by, &sans(12.0))).fold(0.0, f32::max),
+                        _ => 0.0,
+                    };
+                    DetailCols::new(ui, inner, when, who)
+                };
+                if azure {
+                    detail_rule(ui);
+                    if source_detail(app, ui, t, app.store.db.task_total(&t.id, now), cols) {
+                        reload = Some(t.clone());
+                    }
+                }
+                detail_rule(ui);
+                detail_title(ui, if azure { "Sessions in DevTrack" } else { "Sessions" });
+                if sessions.is_empty() {
+                    meta(ui, "No sessions on this task yet.");
+                }
                 for e in sessions.iter().take(shown) {
-                    let r = row(ui, 28.0, |ui| {
-                        ui.spacing_mut().item_spacing.x = GROUP_GAP;
-                        ui.label(mono(super::i18n::short_date(devtrack_core::report::local_date(e.start)), 12.0).color(c.text2));
-                        if inner >= 420.0 {
-                            let end = e.stop.map(|s| clock_text(s, h24)).unwrap_or(tr("now"));
-                            ui.label(range_job(&clock_text(e.start, h24), &end, 12.0, c.text2));
+                    // under its task, a session is told apart by its note; the task's tags are said
+                    // once above: here only those that set this session apart
+                    let bare = e.description.trim().is_empty();
+                    let what = if bare { tr("No note") } else { e.description.clone() };
+                    let mut job = note_with_own_tags(ui, &app.store.db, &what, e, &tag_counts, sessions.len());
+                    if bare {
+                        if let egui::WidgetText::RichText(r) = job { job = r.color(c.text2).into(); }
+                    }
+                    let edit = session_line(ui, ("task-session", &e.id), cols, Some(e.start), range(e), job, &what, &super::shown_duration(&app.store.db, e.duration(now)), |ui| {
+                        if !profiles.is_empty() {
+                            let (_, v) = super::today::conversions_icon(ui, ("task-session", &e.id), &profiles, e.duration(now));
+                            if v.is_some() { copied = v; }
                         }
-                        ui.scope(|ui| {
-                            ui.set_max_width((ui.available_width() - 170.0).max(60.0));
-                            // under its task, a session is told apart by its note
-                            let what = if e.description.trim().is_empty() { tr("No note") } else { e.description.clone() };
-                            // the task's tags are said once above: here only those that set
-                            // this session apart
-                            let job = note_with_own_tags(ui, &app.store.db, &what, e, &tag_counts, sessions.len());
-                            ui.add(egui::Label::new(job).truncate()).on_hover_text(&what);
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let edit = ui.add_enabled_ui(true, |ui| link_btn(ui, "Edit")).inner;
-                            // duration, then the conversions icon, as on Today
-                            if !profiles.is_empty() {
-                                let (_, v) = super::today::conversions_icon(ui, ("task-session", &e.id), &profiles, e.duration(now));
-                                if v.is_some() { copied = v; }
-                            }
-                            ui.label(mono(super::shown_duration(&app.store.db, e.duration(now)), 13.0));
-                            edit
-                        }).inner
                     });
-                    app.geometry.rows.push((format!("task session · {}", e.id), r.rect));
-                    if r.on_hover_text(tr("Change the description, project or times of this session")).clicked() {
+                    app.geometry.rows.push((format!("task session · {}", e.id), edit.rect));
+                    if edit.on_hover_text(tr("Change the description, project or times of this session")).clicked() {
                         edit_entry = Some(e.clone());
                     }
                 }
@@ -2546,15 +2566,203 @@ fn load_source_detail(app: &mut App, t: &Task) {
     }
 }
 
+/// The height of a line in an open task, the same for the source's updates and the sessions.
+const DETAIL_ROW_H: f32 = 36.0;
+
+/// Where an open task's lines put their columns, from the left edge: the date at 0, who or when
+/// (`second`), then what (`third`). Shared by the source's updates and the sessions, so the two
+/// lists line up. With little room (`stacked`) what goes on a second line of its own, at the full
+/// width; in the narrowest windows (`tight`) a session's times go down there with it.
+#[derive(Clone, Copy)]
+pub(super) struct DetailCols {
+    second: f32,
+    third: f32,
+    stacked: bool,
+    tight: bool,
+}
+
+impl DetailCols {
+    /// `when` and `who`: the widest time range and the widest name (up to 160).
+    pub(super) fn new(ui: &egui::Ui, inner: f32, when: f32, who: f32) -> DetailCols {
+        let second = text_w(ui, &super::i18n::short_date(devtrack_core::report::today()), &mono_font(12.0)) + 24.0;
+        let stacked = inner < 600.0;
+        DetailCols { second, third: if stacked { 0.0 } else { second + when.max(who.min(160.0)) + 24.0 }, stacked, tight: inner < 420.0 }
+    }
+
+    /// For sessions all of one day, which the page already names: no date, the times come first.
+    pub(super) fn undated(ui: &egui::Ui, inner: f32, when: f32) -> DetailCols {
+        let cols = DetailCols::new(ui, inner, when, 0.0);
+        DetailCols { second: 0.0, third: if cols.stacked { 0.0 } else { when + 24.0 }, stacked: cols.stacked, tight: false }
+    }
+
+    /// One column for the values of the facts above the lines and for what follows the date (or
+    /// the times, where there is no date). Returns the width of the facts' names.
+    pub(super) fn with_names(&mut self, name_w: f32) -> f32 {
+        if self.stacked {
+            return name_w;
+        }
+        let at = if self.second > 0.0 { self.second } else { self.third };
+        let more = (name_w - at).max(0.0);
+        if self.second > 0.0 { self.second += more; }
+        self.third += more;
+        at + more
+    }
+
+    /// The room of one line, and the middles of its first and of its second text line.
+    fn line(&self, ui: &mut egui::Ui) -> (egui::Rect, egui::Response, f32, f32) {
+        let h = if self.stacked { 60.0 } else { DETAIL_ROW_H };
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+        let y = r.top() + 18.0;
+        (r, resp, y, if self.stacked { y + 22.0 } else { y })
+    }
+}
+
+/// The names of an open task's facts and parts: between the secondary and the main text, so a
+/// title is never fainter than the lines under it.
+fn detail_ink(ui: &egui::Ui) -> Color32 {
+    let c = p(ui);
+    c.text2.lerp_to_gamma(c.text, 0.45)
+}
+
+/// The title of a block of an open task: the largest text in it.
+pub(super) fn detail_title(ui: &mut egui::Ui, text: &str) {
+    row(ui, 24.0, |ui| ui.label(RichText::new(tr(text)).font(medium(15.0)).color(p(ui).text)));
+    ui.add_space(4.0);
+}
+
+/// Between two blocks of an open task: a hairline with room on both sides.
+pub(super) fn detail_rule(ui: &mut egui::Ui) {
+    ui.add_space(14.0);
+    divider(ui);
+    ui.add_space(14.0);
+}
+
+/// A fact of an open task: its name in a column of `name_w`, then its value.
+/// `h`: 32 for a text, 40 for a field.
+pub(super) fn fact(ui: &mut egui::Ui, name: &str, name_w: f32, h: f32, value: impl FnOnce(&mut egui::Ui)) {
+    let ink = detail_ink(ui);
+    let at = ui.cursor().min;
+    let width = ui.available_width();
+    cell(ui, at.x, at.y + h / 2.0, egui::text::LayoutJob::simple_singleline(tr(name), sans(13.0), ink));
+    // the values start level with the name and go on under each other when they run out of room,
+    // never past the edge
+    let room = egui::Rect::from_min_size(egui::pos2(at.x + name_w, at.y), egui::vec2((width - name_w).max(40.0), f32::INFINITY));
+    let mut side = ui.new_child(egui::UiBuilder::new().id_salt(("fact", name)).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
+    // the first line of a wrapping row is as high as egui's interact size, whatever is asked of
+    // the row: set for that line, then put back for what is drawn in it
+    let usual = side.spacing().interact_size.y;
+    side.spacing_mut().interact_size.y = h;
+    row_wrapped(&mut side, h, |ui| {
+        ui.spacing_mut().interact_size.y = usual;
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        value(ui);
+    });
+    let used = side.min_rect().height().max(h);
+    ui.allocate_exact_size(egui::vec2(width, used), Sense::hover());
+}
+
+/// A sentence as a fact's value: on one line where it fits, over more lines where it does not.
+pub(super) fn fact_note(ui: &mut egui::Ui, text: &str) {
+    if text_w(ui, &tr(text), &sans(12.0)) + 4.0 <= ui.available_width() {
+        meta(ui, text);
+        return;
+    }
+    // under a field when there is one, from the values' edge
+    let full = ui.max_rect();
+    if ui.cursor().left() > full.left() + 1.0 {
+        ui.end_row();
+    }
+    let c = p(ui).text2;
+    let g = ui.painter().layout(tr(text), sans(12.0), c, full.width());
+    let (r, _) = ui.allocate_exact_size(g.size() + egui::vec2(0.0, 16.0), Sense::hover());
+    ui.painter().galley(r.min + egui::vec2(0.0, 8.0), g, c);
+}
+
+/// One text of a line, centred on `y`.
+fn cell(ui: &egui::Ui, x: f32, y: f32, job: egui::text::LayoutJob) {
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(x, y - g.size().y / 2.0), g, p(ui).text2);
+}
+
+/// Faint dots from `x0` to `x1`, tying what is on the left of a line to its number on the right.
+/// They fall on one grid whatever the text's length, so line after line they make columns.
+fn leader(ui: &egui::Ui, x0: f32, x1: f32, y: f32) {
+    const STEP: f32 = 6.0;
+    if x1 - x0 < STEP * 3.0 {
+        return;
+    }
+    let col = p(ui).border;
+    let mut x = (x0 / STEP).ceil() * STEP;
+    while x <= x1 {
+        ui.painter().circle_filled(egui::pos2(x, y), 0.75, col);
+        x += STEP;
+    }
+}
+
+/// The tags of the sessions listed under a row, as a fact: each with how many carry it.
+/// With a single session the counts would all be 1, so they are left out.
+pub(super) fn tags_fact(ui: &mut egui::Ui, name_w: f32, counts: &[(String, usize)], total: usize) {
+    fact(ui, "Tags", name_w, 32.0, |ui| {
+        ui.spacing_mut().item_spacing.x = GROUP_GAP;
+        for (n, k) in counts {
+            let text = if total > 1 { format!("#{} {}", n, k) } else { format!("#{}", n) };
+            ui.label(RichText::new(text).size(13.0).color(p(ui).text)).on_hover_text(tr("Sessions with each tag"));
+        }
+    });
+}
+
+/// One session under an open row, the same in Work and in Report Time: date (`day`), times,
+/// what it was, dots to its duration, then Edit, which is returned.
+/// `extra`: what goes between the duration and Edit.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn session_line(ui: &mut egui::Ui, id: impl std::hash::Hash, cols: DetailCols, day: Option<i64>, range: egui::text::LayoutJob, what: egui::WidgetText, hover: &str, duration: &str, extra: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let c = p(ui);
+    let id = egui::Id::new(id);
+    let (rect, _, y, y2) = cols.line(ui);
+    if let Some(day) = day {
+        cell(ui, rect.left(), y, mixed_job(&super::i18n::short_date(devtrack_core::report::local_date(day)), 12.0, c.text2, sans(12.0), mono_font(12.0)));
+    }
+    // the times: in their column, or before the note on the second line
+    let when = ui.painter().layout_job(range.clone()).size().x;
+    if cols.tight {
+        cell(ui, rect.left(), y2, range);
+    } else {
+        cell(ui, rect.left() + cols.second, y, range);
+    }
+    let first = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), y + 18.0));
+    // from the right edge: Edit, the conversions icon, the duration, as on Today
+    let mut right = ui.new_child(egui::UiBuilder::new().id_salt((id, "right")).max_rect(first).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    right.spacing_mut().item_spacing.x = if rect.width() < 420.0 { 8.0 } else { GROUP_GAP };
+    let edit = link_btn(&mut right, "Edit");
+    extra(&mut right);
+    let spent = right.label(mono(duration, 13.0)).rect;
+    let note_x = rect.left() + if cols.tight { when + 12.0 } else { cols.third };
+    let note_end = if cols.stacked { rect.right() } else { spent.left() - 16.0 };
+    let note_r = egui::Rect::from_min_max(egui::pos2(note_x, y2 - 11.0), egui::pos2(note_end.max(note_x + 40.0), y2 + 11.0));
+    let mut left = ui.new_child(egui::UiBuilder::new().id_salt((id, "note")).max_rect(note_r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let said = left.add(egui::Label::new(what).truncate()).on_hover_text(hover).rect;
+    // dots from the last word of the line to its duration, so the eye keeps to it
+    let from = if cols.tight { rect.left() + cols.second - 24.0 } else if cols.stacked { rect.left() + cols.second + when } else { said.right() };
+    leader(ui, from + 12.0, spent.left() - 12.0, y + 4.0);
+    edit
+}
+
 /// The source's own numbers for a task, read only: remaining, completed and estimated hours
 /// beside what DevTrack tracked, then the last updates. Returns true when a reload is asked.
-fn source_detail(app: &App, ui: &mut egui::Ui, t: &Task, tracked: i64) -> bool {
+fn source_detail(app: &App, ui: &mut egui::Ui, t: &Task, tracked: i64, cols: DetailCols) -> bool {
     let c = p(ui);
     let mut reload = false;
     let state = app.act.remote.as_ref().filter(|(id, _)| id == &t.id).map(|(_, s)| s.clone());
-    row(ui, 24.0, |ui| {
-        ui.spacing_mut().item_spacing.x = GROUP_GAP;
-        ui.label(RichText::new(trf_m!("Azure DevOps #{} · read only", t.external_id.clone().unwrap_or_default())).font(medium(13.0)));
+    row_wrapped(ui, 24.0, |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(GROUP_GAP, 0.0);
+        // the title, and beside it, quieter, what kind of copy this is
+        let full = trf_m!("Azure DevOps #{} · read only", t.external_id.clone().unwrap_or_default());
+        let (title, kind) = full.split_once(" · ").unwrap_or((full.as_str(), ""));
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(mixed_job(title, 15.0, c.text, medium(15.0), medium(15.0)));
+            if !kind.is_empty() { ui.label(RichText::new(kind).size(13.0).color(c.text2)); }
+        });
         if matches!(state, Some(RemoteState::Loading)) {
             ui.spinner();
         } else if link_btn(ui, if state.is_some() { "Read again" } else { "Read from Azure DevOps" }).clicked() {
@@ -2568,18 +2776,20 @@ fn source_detail(app: &App, ui: &mut egui::Ui, t: &Task, tracked: i64) -> bool {
         }
         Some(RemoteState::Loaded(d)) => {
             let hours = |v: Option<f64>| v.map(|x| format!("{} h", (x * 100.0).round() / 100.0)).unwrap_or("—".into());
-            row_wrapped(ui, 40.0, |ui| {
+            ui.add_space(8.0);
+            row_wrapped(ui, 44.0, |ui| {
                 ui.spacing_mut().item_spacing.x = 32.0;
                 for (name, value) in [("Remaining", hours(d.remaining)), ("Completed", hours(d.completed)), ("Tracked in DevTrack", if tracked == 0 { "—".into() } else { words(tracked) })] {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        label(ui, name);
-                        ui.label(mixed_job(&value, 14.0, if value == "—" { c.text2 } else { c.text }, medium(14.0), mono_medium(14.0)));
+                        ui.label(RichText::new(tr(name)).size(13.0).color(detail_ink(ui)));
+                        ui.label(mixed_job(&value, 15.0, if value == "—" { c.text2 } else { c.text }, medium(15.0), mono_medium(15.0)));
                     });
                 }
             });
-            ui.add_space(6.0);
-            label(ui, "Last updates");
+            ui.add_space(12.0);
+            // a part of the source's block, not a block of its own: a step below its title
+            row(ui, 24.0, |ui| ui.label(RichText::new(tr("Last updates")).font(medium(14.0)).color(detail_ink(ui))));
             if d.updates.is_empty() {
                 meta(ui, "No changes to state, hours, assignee or comments yet.");
             }
@@ -2589,14 +2799,15 @@ fn source_detail(app: &App, ui: &mut egui::Ui, t: &Task, tracked: i64) -> bool {
                     let new = truncate(new, 60);
                     if old.is_empty() { format!("{}: {}", tr(name), new) } else { format!("{}: {} → {}", tr(name), truncate(old, 30), new) }
                 }).collect::<Vec<_>>().join(" · ");
-                row(ui, 22.0, |ui| {
-                    ui.spacing_mut().item_spacing.x = GROUP_GAP;
-                    ui.label(mono(when, 12.0).color(c.text2));
-                    if !u.by.is_empty() && ui.available_width() > 420.0 {
-                        ui.label(RichText::new(truncate(&u.by, 22)).size(12.0).color(c.text2));
-                    }
-                    ui.add(egui::Label::new(mixed_job(&what, 13.0, c.text, sans(13.0), mono_font(13.0))).truncate()).on_hover_text(&what);
-                });
+                let (rect, resp, y, y2) = cols.line(ui);
+                cell(ui, rect.left(), y, mixed_job(&when, 12.0, c.text2, sans(12.0), mono_font(12.0)));
+                let mut who = egui::text::LayoutJob::simple_singleline(u.by.clone(), sans(12.0), c.text2);
+                one_line(&mut who, if cols.stacked { rect.width() - cols.second } else { cols.third - cols.second - 16.0 });
+                cell(ui, rect.left() + cols.second, y, who);
+                let mut job = mixed_job(&what, 13.0, c.text, sans(13.0), mono_font(13.0));
+                one_line(&mut job, rect.width() - cols.third);
+                cell(ui, rect.left() + cols.third, y2, job);
+                resp.on_hover_text(if u.by.is_empty() { what } else { format!("{}\n{}", u.by, what) });
             }
         }
     }
@@ -3332,6 +3543,36 @@ mod navigation_tests {
         assert!(app.act.add_open && app.act.add_confirm);
     }
 
+    /// A right click on a task's row opens its menu; choosing a row acts on that
+    /// task, and the task itself does not open.
+    #[test]
+    fn a_right_click_on_a_task_opens_its_menu() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut app = App::new(Store::in_memory(build_state(now_secs(), DemoState::Varied, false)), None);
+        app.act.tab = ActTab::Tasks;
+        draw(&ctx, &mut app, vec![]);
+        draw(&ctx, &mut app, vec![]);
+        let task = app.store.db.live_tasks().find(|t| t.source == SOURCE_AZURE && app.geometry.rows.iter().any(|(n, r)| *n == format!("task row · {}", t.id) && r.bottom() < 900.0)).cloned().expect("an imported task in sight");
+        let row = app.geometry.rows.iter().find(|(n, _)| *n == format!("task row · {}", task.id)).unwrap().1;
+        let menu = egui::Id::new(("task-context", &task.id, true));
+        let press = |app: &mut App, pos: egui::Pos2, button: egui::PointerButton| {
+            let ev = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            draw(&ctx, app, vec![egui::Event::PointerMoved(pos)]);
+            draw(&ctx, app, vec![ev(true)]);
+            draw(&ctx, app, vec![ev(false)]);
+            draw(&ctx, app, vec![]);
+        };
+        press(&mut app, row.center(), egui::PointerButton::Secondary);
+        assert!(ctx.memory(|m| m.is_popup_open(menu)), "a right click opens the menu");
+        assert!(app.act.all_open.is_none(), "and does not open the task");
+        // four rows: Open project, Open original, Move task, Remove
+        let r = ctx.memory(|m| m.area_rect(menu.with("menu"))).expect("the menu is drawn");
+        press(&mut app, egui::pos2(r.center().x, r.top() + r.height() * 0.625), egui::PointerButton::Primary);
+        assert_eq!(app.act.pending_move.as_ref().map(|m| m.task.clone()), Some(task.id.clone()), "Move task acts on the row's task");
+        assert!(!ctx.memory(|m| m.is_popup_open(menu)));
+    }
+
     /// Rename task: Enter saves the new name on the task; its sessions keep pointing to it.
     #[test]
     fn a_task_added_in_devtrack_can_be_renamed() {
@@ -3418,18 +3659,6 @@ pub(super) fn all_tags_hover(line: &str, counts: &[(String, usize)]) -> Option<S
         let all = counts.iter().map(|(n, _)| format!("#{}", n)).collect::<Vec<_>>().join(" ");
         line.replacen(&tag_summary(counts), &all, 1)
     })
-}
-
-/// A "Tags" row: every tag with how many of the sessions carry it.
-/// With a single session the counts would all be 1, so they are left out.
-pub(super) fn tag_count_row(ui: &mut egui::Ui, counts: &[(String, usize)], total: usize) {
-    let c = p(ui);
-    row(ui, CTRL_H, |ui| {
-        ui.spacing_mut().item_spacing.x = GROUP_GAP;
-        label(ui, "Tags");
-        let text = counts.iter().map(|(n, k)| if total > 1 { format!("#{} {}", n, k) } else { format!("#{}", n) }).collect::<Vec<_>>().join("  ·  ");
-        ui.add(egui::Label::new(RichText::new(text).size(13.0).color(c.text)).wrap()).on_hover_text(tr("Sessions with each tag"));
-    });
 }
 
 /// A session's note followed by the tags that set it apart from the others in the list (those

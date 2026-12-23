@@ -46,6 +46,12 @@ a work item's number): choose a tag from the list, or Enter for the first one.
 again to turn it round. The arrow shows the column and the direction. The compact window
 follows the same order; days always run newest first.
 
+**Right click** on a session opens the same menu as its **···**, here and in the compact window;
+**Open original in Azure DevOps** is there when its task comes from there. On a **By task** line
+the right click offers what holds for the whole group: **Continue now**, **Show the sessions** (or
+hide them), **Open task** and **Open original in Azure DevOps**. From the compact window, **Open
+task** goes back to the main window. In Work, a right click on a task opens its **···** menu too.
+
 **Only one tag:** click a `#tag` in a session's grey line, or choose it in the tag menu at the
 right of the total, and the total, the project bar and the list show only its sessions. The
 calendar keeps the others, faint, so a busy hour never looks free. **No tags** shows the sessions without any; **×** shows everything again. The
